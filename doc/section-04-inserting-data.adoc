@@ -1,0 +1,124 @@
+
+= Section 4 – Inserting Data
+:toc:
+:sectnums:
+
+== Inserting Data
+
+Once a time series collection has been created, the next step is recording measurements.
+
+Each inserted document represents the state of an entity at a specific point in time. MongoDB automatically groups compatible measurements into internal buckets based on the `timeField` and `metaField`, so your application only inserts ordinary MongoDB documents.
+
+This section uses:
+
+* Java 25
+* Spring Boot 4
+* MongoDB Java Driver
+* No Spring Data
+
+=== Inserting a Single Measurement
+
+[source,java]
+----
+public record SensorMetadata(
+        String deviceId,
+        String location,
+        String sensorType) {
+}
+
+public record WeatherMeasurement(
+        Instant timestamp,
+        SensorMetadata metadata,
+        double temperature,
+        double humidity,
+        double pressure) {
+}
+----
+
+Convert the measurement into a MongoDB document before inserting it.
+
+[source,java]
+----
+public final class WeatherMeasurementMapper {
+
+    public static Document toDocument(WeatherMeasurement measurement) {
+        return new Document("timestamp", measurement.timestamp())
+                .append("metadata",
+                        new Document("deviceId", measurement.metadata().deviceId())
+                                .append("location", measurement.metadata().location())
+                                .append("sensorType", measurement.metadata().sensorType()))
+                .append("temperature", measurement.temperature())
+                .append("humidity", measurement.humidity())
+                .append("pressure", measurement.pressure());
+    }
+
+    private WeatherMeasurementMapper() {
+    }
+}
+----
+
+Insert the document using the MongoDB Java Driver.
+
+[source,java]
+----
+MongoCollection<Document> collection = database.getCollection("weather");
+
+WeatherMeasurement measurement = new WeatherMeasurement(
+        Instant.now(),
+        new SensorMetadata("sensor-001", "warehouse-a", "weather"),
+        22.8,
+        61.4,
+        1012.9);
+
+collection.insertOne(WeatherMeasurementMapper.toDocument(measurement));
+----
+
+=== Batch Inserts
+
+For high-ingest workloads such as IoT telemetry or application metrics, insert multiple measurements in one operation.
+
+[source,java]
+----
+List<Document> documents = measurements.stream()
+        .map(WeatherMeasurementMapper::toDocument)
+        .toList();
+
+collection.insertMany(documents);
+----
+
+TIP: `insertMany()` significantly reduces network round trips and generally provides much higher throughput than repeatedly calling `insertOne()`.
+
+=== Architecture Guidance
+
+For production systems:
+
+* Prefer `insertMany()` whenever measurements arrive in batches.
+* Keep the `metaField` consistent across related measurements.
+* Record timestamps using `Instant` (UTC).
+* Insert documents in chronological order whenever practical.
+* Avoid updating measurements after they have been written. Time series collections are optimized for append-only workloads.
+
+=== Common Mistakes
+
+[cols="2,3,2"]
+|===
+|Mistake |Problem |Recommendation
+
+|Calling `insertOne()` thousands of times
+|Poor throughput
+|Use `insertMany()`
+
+|Using local timestamps
+|Time-zone inconsistencies
+|Use `Instant`
+
+|Changing metadata on every measurement
+|Reduced bucket efficiency
+|Keep metadata stable
+
+|Writing one document per metric collected at the same instant
+|More documents and larger indexes
+|Store related measurements together
+|===
+
+NOTE: MongoDB automatically creates and manages the underlying buckets. Your application should focus on producing well-structured measurement documents rather than attempting to manage buckets directly.

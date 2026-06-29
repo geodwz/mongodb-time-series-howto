@@ -1,0 +1,101 @@
+
+= Section 7 – Data Lifecycle Management
+:toc:
+:sectnums:
+
+== Data Lifecycle Management
+
+One of the biggest advantages of MongoDB Time Series collections is automatic data lifecycle management. Rather than writing scheduled cleanup jobs, you can configure MongoDB to automatically remove measurements after a specified retention period.
+
+This section demonstrates how to manage data retention using:
+
+* Java 25
+* Spring Boot 4
+* MongoDB Java Driver
+* No Spring Data
+
+=== Automatic TTL
+
+When creating a time series collection, specify `expireAfterSeconds` to define how long measurements should be retained.
+
+[source,java]
+----
+CreateCollectionOptions options = new CreateCollectionOptions()
+        .timeSeriesOptions(
+                new TimeSeriesOptions("timestamp")
+                        .metaField("metadata"))
+        .expireAfter(30L, TimeUnit.DAYS);
+
+database.createCollection("weather", options);
+----
+
+After 30 days, MongoDB automatically removes expired measurements. No application code or scheduled task is required.
+
+TIP: Configure the retention period according to business and regulatory requirements rather than choosing an arbitrary value.
+
+=== Modify TTL on an Existing Collection
+
+Requirements often change. You can update the retention period without recreating the collection by using the `collMod` command.
+
+[source,java]
+----
+Document command = new Document("collMod", "weather")
+        .append("expireAfterSeconds", 60L * 60 * 24 * 90);
+
+database.runCommand(command);
+----
+
+The example changes the retention period to 90 days.
+
+=== Manual Cleanup
+
+Although TTL should be the preferred approach, some applications need to remove historical measurements based on custom business rules.
+
+[source,java]
+----
+Instant cutoff = Instant.parse("2025-01-01T00:00:00Z");
+
+DeleteResult result = collection.deleteMany(
+        Filters.lt("timestamp", cutoff)
+);
+
+System.out.printf("Deleted %d measurements%n",
+        result.getDeletedCount());
+----
+
+Manual deletion is useful when removing data for a specific customer, device, or maintenance activity.
+
+=== Architecture Guidance
+
+For production systems:
+
+* Prefer TTL over scheduled cleanup jobs.
+* Choose a retention period that satisfies business and compliance requirements.
+* Use manual deletion only when retention depends on application-specific rules.
+* Monitor storage growth as retention periods change.
+* Test retention policies in non-production environments before deployment.
+
+=== Common Mistakes
+
+[cols="2,3,2"]
+|===
+|Mistake |Problem |Recommendation
+
+|Using scheduled jobs for standard retention
+|Additional operational complexity
+|Use MongoDB TTL
+
+|Setting retention too short
+|Loss of historical data
+|Define a retention policy with stakeholders
+
+|Setting retention too long
+|Higher storage costs
+|Keep only data that delivers business value
+
+|Deleting large datasets unnecessarily
+|Extra write activity
+|Rely on automatic expiration whenever possible
+|===
+
+NOTE: TTL expiration runs asynchronously in the background. Expired measurements are not removed immediately when they reach the retention period, but are deleted automatically by MongoDB during subsequent TTL processing.

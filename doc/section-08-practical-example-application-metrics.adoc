@@ -1,0 +1,125 @@
+
+= Section 8 – Practical Example: Application Metrics
+:toc:
+:sectnums:
+
+== Practical Example: Application Metrics
+
+Application metrics are an excellent use case for MongoDB Time Series collections. Every HTTP request, scheduled task, or background job can generate a measurement that is later used for dashboards, alerting, and performance analysis.
+
+This example uses:
+
+* Java 25
+* Spring Boot 4
+* MongoDB Java Driver
+* No Spring Data
+
+=== Designing the Collection
+
+A suitable time series collection stores the timestamp in the `timeField` and identifies the application endpoint in the `metaField`.
+
+[source,java]
+----
+CreateCollectionOptions options = new CreateCollectionOptions()
+        .timeSeriesOptions(
+                new TimeSeriesOptions("timestamp")
+                        .metaField("meta"))
+        .expireAfter(30L, TimeUnit.DAYS);
+
+database.createCollection("application_metrics", options);
+----
+
+=== Java Domain Model
+
+[source,java]
+----
+public record MetricMetadata(
+        String service,
+        String endpoint,
+        String method) {
+}
+
+public record RequestMetric(
+        Instant timestamp,
+        MetricMetadata meta,
+        int statusCode,
+        long responseTimeMs) {
+}
+----
+
+=== Recording a Request
+
+[source,java]
+----
+MongoCollection<Document> metrics = database.getCollection("application_metrics");
+
+Document metric = new Document("timestamp", Instant.now())
+        .append("meta",
+                new Document("service", "api-gateway")
+                        .append("endpoint", "/orders")
+                        .append("method", "GET"))
+        .append("statusCode", 200)
+        .append("responseTimeMs", 42L);
+
+metrics.insertOne(metric);
+----
+
+=== Dashboard Aggregation
+
+The following aggregation produces request volume and average latency per minute.
+
+[source,java]
+----
+List<Bson> pipeline = List.of(
+    Aggregates.match(
+        Filters.gte("timestamp", Instant.now().minus(Duration.ofHours(1)))
+    ),
+    Aggregates.group(
+        new Document("endpoint", "$meta.endpoint")
+            .append("minute",
+                new Document("$dateTrunc",
+                    new Document("date", "$timestamp")
+                        .append("unit", "minute"))),
+        Accumulators.sum("requests", 1),
+        Accumulators.avg("averageLatencyMs", "$responseTimeMs")
+    ),
+    Aggregates.sort(Sorts.descending("_id.minute"))
+);
+
+metrics.aggregate(pipeline).forEach(System.out::println);
+----
+
+=== Architecture Guidance
+
+For production systems:
+
+* Record one document per request.
+* Keep endpoint information inside the `metaField`.
+* Store latency and status code as measurements.
+* Configure TTL so metrics expire automatically.
+* Build dashboards using aggregation pipelines instead of processing data in Java.
+
+=== Common Mistakes
+
+[cols="2,3,2"]
+|===
+|Mistake |Problem |Recommendation
+
+|Storing response time in the metaField
+|Creates unnecessary buckets
+|Store it as a measurement
+
+|Keeping metrics forever
+|Storage grows continuously
+|Use TTL
+
+|Running analytics in Java
+|Transfers unnecessary data
+|Aggregate in MongoDB
+
+|Creating separate collections for every service
+|Operational complexity
+|Use metadata to identify services
+|===
+
+NOTE: Application metrics are append-only data. MongoDB Time Series collections are specifically optimized for this workload, providing efficient storage, compression, and fast time-range queries.

@@ -1,0 +1,489 @@
+= How to Store Time Series Data in MongoDB
+:toc:
+:sectnums:
+:source-highlighter: rouge
+
+== Creating a Time Series Collection
+
+A MongoDB time series collection is created differently from a regular collection. When you create it, you tell MongoDB which field contains the measurement time and, optionally, which field contains stable metadata used to group measurements.
+
+For beginners, think of each inserted document as a *measurement*. MongoDB stores many related measurements together in internal *buckets*. You do not create or manage those buckets yourself. MongoDB does that automatically.
+
+A time series collection normally has three important parts:
+
+`timeField`:: The required field that stores the timestamp for the measurement.
+`metaField`:: An optional field that stores stable identifying data, such as device ID, host name, service name, region, or sensor location.
+`granularity`:: A hint that tells MongoDB how frequently measurements arrive. MongoDB uses it to choose efficient bucket boundaries.
+
+MongoDB documentation recommends storing data that identifies the series in the `metaField`, because MongoDB uses the metadata to group related measurements for storage and query efficiency. The metadata should rarely change. Examples include a device ID, host name, stock symbol, or application service name.
+
+NOTE: Starting with MongoDB 6.3, new time series collections automatically receive a compound index on the metadata and time fields. This helps common queries that filter by metadata and a time range. You can still create additional secondary indexes later for your application-specific access patterns.
+
+=== Basic Time Series Collection
+
+The original article creates a collection named `sensor_readings` using Mongo Shell. In a Java 25 and Spring Boot 4 application, we can create the same collection using the MongoDB Java Driver directly.
+
+The application architecture is simple:
+
+* Spring Boot starts the application.
+* A configuration class creates a `MongoClient` from the connection string.
+* A small collection-management service creates the time series collection if it does not already exist.
+* Application services later insert and query measurements from that collection.
+
+This keeps MongoDB setup separate from business logic and avoids Spring Data completely.
+
+==== Maven dependency
+
+Use the MongoDB starter requested for this guide. The important rule is that application code uses the MongoDB Java Driver APIs directly, not Spring Data repositories or `MongoTemplate`.
+
+[source,xml]
+----
+<dependency>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-mongodb</artifactId>
+</dependency>
+----
+
+==== Application configuration
+
+[source,yaml]
+----
+app:
+  mongodb:
+    uri: mongodb://localhost:27017
+    database: observability
+----
+
+==== MongoDB driver configuration
+
+[source,java]
+----
+package com.example.timeseries.config;
+
+import com.mongodb.client.MongoClient;
+import com.mongodb.client.MongoClients;
+import com.mongodb.client.MongoDatabase;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+
+@Configuration
+public class MongoDriverConfiguration {
+
+    @Bean
+    MongoClient mongoClient(@Value("${app.mongodb.uri}") String uri) {
+        return MongoClients.create(uri);
+    }
+
+    @Bean
+    MongoDatabase mongoDatabase(
+            MongoClient mongoClient,
+            @Value("${app.mongodb.database}") String databaseName
+    ) {
+        return mongoClient.getDatabase(databaseName);
+    }
+}
+----
+
+This configuration creates two low-level driver objects:
+
+`MongoClient`:: The main client used to connect to MongoDB.
+`MongoDatabase`:: A handle to the database where collections are created and queried.
+
+There are no Spring Data annotations, repositories, entities, or templates in this setup.
+
+==== Collection creation service
+
+[source,java]
+----
+package com.example.timeseries.collection;
+
+import com.mongodb.client.MongoDatabase;
+import com.mongodb.client.model.CreateCollectionOptions;
+import com.mongodb.client.model.TimeSeriesGranularity;
+import com.mongodb.client.model.TimeSeriesOptions;
+import org.springframework.stereotype.Service;
+
+import java.util.concurrent.TimeUnit;
+import java.util.stream.StreamSupport;
+
+@Service
+public class TimeSeriesCollectionService {
+
+    private static final String SENSOR_READINGS = "sensor_readings";
+
+    private final MongoDatabase database;
+
+    public TimeSeriesCollectionService(MongoDatabase database) {
+        this.database = database;
+    }
+
+    public void createSensorReadingsCollectionIfMissing() {
+        if (collectionExists(SENSOR_READINGS)) {
+            return;
+        }
+
+        var timeSeriesOptions = new TimeSeriesOptions("timestamp")
+                .metaField("metadata")
+                .granularity(TimeSeriesGranularity.SECONDS);
+
+        var collectionOptions = new CreateCollectionOptions()
+                .timeSeriesOptions(timeSeriesOptions)
+                .expireAfter(30L, TimeUnit.DAYS);
+
+        database.createCollection(SENSOR_READINGS, collectionOptions);
+    }
+
+    private boolean collectionExists(String collectionName) {
+        return StreamSupport.stream(database.listCollectionNames().spliterator(), false)
+                .anyMatch(collectionName::equals);
+    }
+}
+----
+
+This creates a collection equivalent to the original Mongo Shell example:
+
+[source,javascript]
+----
+db.createCollection("sensor_readings", {
+  timeseries: {
+    timeField: "timestamp",
+    metaField: "metadata",
+    granularity: "seconds"
+  },
+  expireAfterSeconds: 86400 * 30
+})
+----
+
+In the Java version:
+
+* `timestamp` is the required time field.
+* `metadata` groups measurements by stable identifying values.
+* `SECONDS` is suitable for high-frequency data, such as IoT sensors.
+* `expireAfter(30L, TimeUnit.DAYS)` tells MongoDB to automatically remove measurements older than 30 days.
+
+==== Create the collection at application startup
+
+For a beginner-friendly application, a Spring Boot startup runner is a simple way to ensure the collection exists before the application starts accepting writes.
+
+[source,java]
+----
+package com.example.timeseries.startup;
+
+import com.example.timeseries.collection.TimeSeriesCollectionService;
+import org.springframework.boot.ApplicationArguments;
+import org.springframework.boot.ApplicationRunner;
+import org.springframework.stereotype.Component;
+
+@Component
+public class MongoCollectionInitializer implements ApplicationRunner {
+
+    private final TimeSeriesCollectionService collectionService;
+
+    public MongoCollectionInitializer(TimeSeriesCollectionService collectionService) {
+        this.collectionService = collectionService;
+    }
+
+    @Override
+    public void run(ApplicationArguments args) {
+        collectionService.createSensorReadingsCollectionIfMissing();
+    }
+}
+----
+
+This approach is useful for learning and small services. In larger systems, collection creation is often handled by a deployment migration step so that database changes are reviewed and applied before the application is released.
+
+==== Architecture guidance
+
+Use this pattern in production:
+
+* Keep collection creation in a dedicated infrastructure class.
+* Keep insert and query code in separate application services.
+* Create time series collections explicitly; do not rely on accidental collection creation from the first insert.
+* Treat the `timeField`, `metaField`, and granularity as part of your schema design.
+* Avoid changing metadata frequently, because MongoDB uses metadata to group measurements efficiently.
+
+A good beginner rule is: put values that identify the series in `metadata`, and put values that change at every measurement outside `metadata`.
+
+For example:
+
+[source,json]
+----
+{
+  "timestamp": "2026-01-25T10:30:00Z",
+  "metadata": {
+    "deviceId": "sensor_001",
+    "location": "warehouse_a"
+  },
+  "temperature": 23.5,
+  "humidity": 65.2
+}
+----
+
+Here, `deviceId` and `location` identify the series. `temperature` and `humidity` are the changing metric values.
+
+=== Granularity Options
+
+Granularity tells MongoDB how frequently measurements are expected to arrive. MongoDB uses this value when it groups measurements into internal buckets.
+
+The three built-in granularity values are:
+
+`seconds`:: Use for high-frequency measurements, such as IoT telemetry or application metrics collected every few seconds.
+`minutes`:: Use for measurements collected every few minutes, such as infrastructure metrics.
+`hours`:: Use for low-frequency measurements, such as daily reports or hourly financial snapshots.
+
+Choosing the right granularity matters because it helps MongoDB create efficient bucket boundaries. If the granularity is too small or too large for your workload, storage and query efficiency can suffer.
+
+==== High-frequency IoT data
+
+Use `SECONDS` when data arrives frequently.
+
+[source,java]
+----
+package com.example.timeseries.collection;
+
+import com.mongodb.client.MongoDatabase;
+import com.mongodb.client.model.CreateCollectionOptions;
+import com.mongodb.client.model.TimeSeriesGranularity;
+import com.mongodb.client.model.TimeSeriesOptions;
+
+public final class IotTelemetryCollection {
+
+    private IotTelemetryCollection() {
+    }
+
+    public static void create(MongoDatabase database) {
+        var options = new CreateCollectionOptions()
+                .timeSeriesOptions(
+                        new TimeSeriesOptions("ts")
+                                .metaField("device")
+                                .granularity(TimeSeriesGranularity.SECONDS)
+                );
+
+        database.createCollection("iot_telemetry", options);
+    }
+}
+----
+
+Recommended document shape:
+
+[source,json]
+----
+{
+  "ts": "2026-01-25T10:30:00Z",
+  "device": {
+    "deviceId": "sensor_001",
+    "type": "temperature",
+    "site": "warehouse_a"
+  },
+  "temperature": 23.5,
+  "batteryPercent": 91
+}
+----
+
+Use this when devices may send many measurements per minute.
+
+==== System metrics collected every minute
+
+Use `MINUTES` when measurements arrive less frequently, such as once per minute.
+
+[source,java]
+----
+package com.example.timeseries.collection;
+
+import com.mongodb.client.MongoDatabase;
+import com.mongodb.client.model.CreateCollectionOptions;
+import com.mongodb.client.model.TimeSeriesGranularity;
+import com.mongodb.client.model.TimeSeriesOptions;
+
+public final class SystemMetricsCollection {
+
+    private SystemMetricsCollection() {
+    }
+
+    public static void create(MongoDatabase database) {
+        var options = new CreateCollectionOptions()
+                .timeSeriesOptions(
+                        new TimeSeriesOptions("timestamp")
+                                .metaField("host")
+                                .granularity(TimeSeriesGranularity.MINUTES)
+                );
+
+        database.createCollection("system_metrics", options);
+    }
+}
+----
+
+Recommended document shape:
+
+[source,json]
+----
+{
+  "timestamp": "2026-01-25T10:30:00Z",
+  "host": {
+    "hostname": "api-01",
+    "region": "eu-west-1",
+    "environment": "production"
+  },
+  "cpuPercent": 62.4,
+  "memoryPercent": 71.8,
+  "diskUsedPercent": 54.1
+}
+----
+
+Use this when a monitoring agent reports a compact set of metrics on a predictable schedule.
+
+==== Daily or hourly financial data
+
+Use `HOURS` when data arrives hourly or less often.
+
+[source,java]
+----
+package com.example.timeseries.collection;
+
+import com.mongodb.client.MongoDatabase;
+import com.mongodb.client.model.CreateCollectionOptions;
+import com.mongodb.client.model.TimeSeriesGranularity;
+import com.mongodb.client.model.TimeSeriesOptions;
+
+public final class StockPricesCollection {
+
+    private StockPricesCollection() {
+    }
+
+    public static void create(MongoDatabase database) {
+        var options = new CreateCollectionOptions()
+                .timeSeriesOptions(
+                        new TimeSeriesOptions("date")
+                                .metaField("symbol")
+                                .granularity(TimeSeriesGranularity.HOURS)
+                );
+
+        database.createCollection("stock_prices", options);
+    }
+}
+----
+
+Recommended document shape:
+
+[source,json]
+----
+{
+  "date": "2026-01-25T00:00:00Z",
+  "symbol": {
+    "ticker": "MDB",
+    "exchange": "NASDAQ"
+  },
+  "open": 412.40,
+  "high": 418.75,
+  "low": 409.20,
+  "close": 416.10,
+  "volume": 1200340
+}
+----
+
+Use this for lower-frequency analytical data, where queries usually scan wider time periods.
+
+==== Optional: custom bucket boundaries
+
+MongoDB 6.3 and later also supports custom bucket settings with `bucketMaxSpanSeconds` and `bucketRoundingSeconds`. These are useful when your application always queries fixed time windows.
+
+For example, if reports are always generated in four-hour windows starting at midnight, you can align buckets to four-hour boundaries.
+
+[source,java]
+----
+package com.example.timeseries.collection;
+
+import com.mongodb.client.MongoDatabase;
+import com.mongodb.client.model.CreateCollectionOptions;
+import com.mongodb.client.model.TimeSeriesOptions;
+
+public final class FourHourWeatherCollection {
+
+    private static final long FOUR_HOURS_IN_SECONDS = 14_400L;
+
+    private FourHourWeatherCollection() {
+    }
+
+    public static void create(MongoDatabase database) {
+        var options = new CreateCollectionOptions()
+                .timeSeriesOptions(
+                        new TimeSeriesOptions("timestamp")
+                                .metaField("metadata")
+                                .bucketMaxSpan(FOUR_HOURS_IN_SECONDS)
+                                .bucketRounding(FOUR_HOURS_IN_SECONDS)
+                );
+
+        database.createCollection("weather_4h", options);
+    }
+}
+----
+
+Use either `granularity` or custom bucket settings, not both. When using custom bucket settings, set `bucketMaxSpanSeconds` and `bucketRoundingSeconds` to the same value.
+
+==== Choosing granularity: beginner checklist
+
+Use this rule of thumb:
+
+[cols="1,1,2",options="header"]
+|===
+|Measurement frequency
+|Granularity
+|Example
+
+|Every few seconds
+|`seconds`
+|IoT telemetry, high-volume application metrics
+
+|Every few minutes
+|`minutes`
+|System metrics, host monitoring, service health checks
+
+|Every hour or less often
+|`hours`
+|Daily reports, hourly prices, slow-changing business metrics
+|===
+
+You can increase granularity later using a `collMod` command, but you cannot decrease it. For that reason, choose carefully before production traffic starts.
+
+==== Changing granularity later
+
+If a collection was created with a granularity that is too small, MongoDB allows you to increase the interval. For example, you can move from `seconds` to `minutes`, or from `minutes` to `hours`.
+
+[source,java]
+----
+package com.example.timeseries.collection;
+
+import com.mongodb.client.MongoDatabase;
+import org.bson.Document;
+
+public final class TimeSeriesGranularityMigration {
+
+    private TimeSeriesGranularityMigration() {
+    }
+
+    public static void changeSensorReadingsToMinutes(MongoDatabase database) {
+        var command = new Document("collMod", "sensor_readings")
+                .append("timeseries", new Document("granularity", "minutes"));
+
+        database.runCommand(command);
+    }
+}
+----
+
+Only use this after checking your real ingestion rate and query pattern. Schema and collection settings should be changed deliberately, preferably through a migration process.
+
+==== Summary
+
+In this section, you created time series collections using Java 25, Spring Boot 4, and the MongoDB Java Driver only.
+
+The most important design decisions are:
+
+* Pick a clear `timeField` and use it consistently.
+* Put stable identifying values in the `metaField`.
+* Choose granularity based on measurement frequency.
+* Use TTL at creation time if the data has a predictable retention period.
+* Create collections explicitly before inserting measurements.
+* Keep collection setup separate from business logic.
+
+The next section covers document structure in more detail, including how to design the metadata object and measurement fields for efficient storage and querying.

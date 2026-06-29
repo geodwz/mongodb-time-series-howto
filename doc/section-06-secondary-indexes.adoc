@@ -1,0 +1,94 @@
+
+= Section 6 – Secondary Indexes
+:toc:
+:sectnums:
+
+== Secondary Indexes
+
+MongoDB Time Series collections automatically optimize many time-based queries. Beginning with MongoDB 6.3, new time series collections automatically create a compound index on the `metaField` and `timeField`, reducing the need for manual index creation.
+
+Create additional indexes only when they support common application queries.
+
+=== When to Create Secondary Indexes
+
+Typical candidates include:
+
+* Device ID
+* Tenant ID
+* Geographic location
+* Sensor type
+
+Avoid indexing measurement fields unless query analysis shows a clear benefit.
+
+=== Creating a Compound Index
+
+[source,java]
+----
+MongoCollection<Document> collection = database.getCollection("weather");
+
+collection.createIndex(
+    Indexes.compoundIndex(
+        Indexes.ascending("metadata.deviceId"),
+        Indexes.descending("timestamp")
+    )
+);
+----
+
+=== Index for Multiple Metadata Fields
+
+[source,java]
+----
+collection.createIndex(
+    Indexes.compoundIndex(
+        Indexes.ascending("metadata.location"),
+        Indexes.ascending("metadata.sensorType"),
+        Indexes.descending("timestamp")
+    )
+);
+----
+
+=== Example Query
+
+[source,java]
+----
+Bson filter = Filters.and(
+    Filters.eq("metadata.deviceId", "sensor-001"),
+    Filters.gte("timestamp", start),
+    Filters.lt("timestamp", end)
+);
+
+collection.find(filter);
+----
+
+=== Architecture Guidance
+
+* Use MongoDB's automatic time series index whenever possible.
+* Add indexes only for repeated query patterns.
+* Prefer compound indexes over multiple single-field indexes.
+* Review index usage with `explain()`.
+* Remove unused indexes.
+
+=== Common Mistakes
+
+[cols="2,3,2"]
+|===
+|Mistake |Problem |Recommendation
+
+|Indexing every field
+|Higher write cost
+|Index only what queries use
+
+|Indexing changing measurements
+|Poor selectivity
+|Index metadata instead
+
+|Ignoring existing automatic indexes
+|Duplicate indexes
+|Understand MongoDB defaults
+
+|Too many indexes
+|Slower inserts
+|Keep indexes minimal
+|===
+
+NOTE: Every index speeds up some queries but increases storage and write overhead. Design indexes from real query patterns rather than assumptions.

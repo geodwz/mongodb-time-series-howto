@@ -1,0 +1,28 @@
+= How to Store Time Series Data in MongoDB
+:toc:
+:sectnums:
+
+== Introduction
+
+Time series data consists of measurements recorded over time. Typical examples include IoT sensor readings, application metrics, financial prices, and monitoring data.
+
+MongoDB provides *native time series collections*, which automatically optimize how this data is stored. Instead of storing every measurement independently, MongoDB groups measurements into internal buckets, compresses them, and optimizes indexes for time-based queries.
+
+Compared to a regular collection, a time series collection provides:
+
+* Automatic bucketing of measurements.
+* Automatic compression, often significantly reducing storage requirements.
+* Optimized queries for time ranges.
+* Built-in lifecycle management using TTL.
+* Standard MongoDB queries and aggregation pipelines.
+
+This guide has been rewritten for:
+
+* Java 25
+* Spring Boot 4
+* MongoDB Java Driver (via `spring-boot-starter-mongodb`)
+* No Spring Data MongoDB
+
+Throughout this guide you'll learn how to build production-ready time series applications using only the official MongoDB Java Driver.
+
+NOTE: Subsequent sections will progressively build a complete application while following MongoDB best practices.

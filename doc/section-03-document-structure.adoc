@@ -1,0 +1,82 @@
+
+= Section 3 - Document Structure
+:toc:
+:sectnums:
+
+== Document Structure
+
+Designing a good document schema is one of the most important decisions when working with MongoDB time series collections. A well-designed schema improves compression, query performance, and storage efficiency.
+
+MongoDB recommends separating a document into three logical parts:
+
+* `timeField` – the timestamp of the measurement.
+* `metaField` – stable metadata that identifies the source of the measurement.
+* Measurement fields – values that change over time.
+
+=== Recommended Schema
+
+The following Java 25 records provide a clean, immutable model for a weather monitoring application.
+
+[source,java]
+----
+public record SensorMetadata(
+        String deviceId,
+        String location,
+        String type) {
+}
+
+public record WeatherMeasurement(
+        Instant timestamp,
+        SensorMetadata metadata,
+        double temperature,
+        double humidity,
+        double pressure) {
+}
+----
+
+The corresponding MongoDB document is:
+
+[source,json]
+----
+{
+  "timestamp": ISODate("2026-01-25T10:30:00Z"),
+  "metadata": {
+    "deviceId": "sensor-001",
+    "location": "warehouse-a",
+    "type": "weather"
+  },
+  "temperature": 21.8,
+  "humidity": 64.2,
+  "pressure": 1012.8
+}
+----
+
+=== Why use a metaField?
+
+Store attributes that rarely change inside the `metaField`, such as:
+
+* Device identifier
+* Customer or tenant identifier
+* Geographic location
+* Sensor type
+
+Store measurements that change with every reading outside the `metaField`, such as:
+
+* Temperature
+* Humidity
+* Pressure
+* CPU usage
+* Memory usage
+
+Keeping stable attributes together allows MongoDB to group measurements into buckets more efficiently, improving compression and query performance.
+
+=== Architecture Guidance
+
+For production systems:
+
+* Keep the `metaField` small and stable.
+* Use one document per timestamp.
+* Group related measurements (for example, temperature, humidity, and pressure) into a single document recorded at the same instant.
+* Avoid placing frequently changing values inside the `metaField`, as this reduces bucket reuse and increases storage overhead.
+
+TIP: A good rule of thumb is that if a value changes every measurement, it should not belong in the `metaField`.

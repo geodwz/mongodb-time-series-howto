@@ -1,0 +1,145 @@
+
+= Section 5 – Querying Time Series Data
+:toc:
+:sectnums:
+
+== Querying Time Series Data
+
+One of the main advantages of MongoDB time series collections is efficient querying over time ranges. Internally, MongoDB organizes measurements into buckets and optimizes queries that include both a time range and, when applicable, the `metaField`.
+
+This section demonstrates production-ready query patterns using:
+
+* Java 25
+* Spring Boot 4
+* MongoDB Java Driver
+* No Spring Data
+
+=== Basic Time Range Query
+
+Always include a time range in your queries whenever possible.
+
+[source,java]
+----
+Instant end = Instant.now();
+Instant start = end.minus(Duration.ofHours(1));
+
+Bson filter = Filters.and(
+        Filters.eq("metadata.deviceId", "sensor-001"),
+        Filters.gte("timestamp", start),
+        Filters.lt("timestamp", end)
+);
+
+List<Document> readings = collection.find(filter)
+        .sort(Sorts.ascending("timestamp"))
+        .into(new ArrayList<>());
+----
+
+TIP: Combining the `metaField` with a bounded time range enables MongoDB to examine fewer buckets and improves query performance.
+
+=== Aggregation Pipelines
+
+Aggregation pipelines are ideal for producing summaries and reports.
+
+The following example calculates hourly statistics.
+
+[source,java]
+----
+List<Bson> pipeline = List.of(
+        Aggregates.match(filter),
+        Aggregates.group(
+                new Document("$dateTrunc",
+                        new Document("date", "$timestamp")
+                                .append("unit", "hour")),
+                Accumulators.avg("averageTemperature", "$temperature"),
+                Accumulators.min("minimumTemperature", "$temperature"),
+                Accumulators.max("maximumTemperature", "$temperature"),
+                Accumulators.sum("samples", 1)
+        ),
+        Aggregates.sort(Sorts.ascending("_id"))
+);
+
+collection.aggregate(pipeline).forEach(System.out::println);
+----
+
+=== Window Functions for Rolling Averages
+
+MongoDB supports window functions for moving calculations.
+
+[source,java]
+----
+List<Bson> pipeline = List.of(
+        Aggregates.match(filter),
+        Aggregates.sort(Sorts.ascending("timestamp")),
+        new Document("$setWindowFields",
+                new Document("partitionBy", "$metadata.deviceId")
+                        .append("sortBy", new Document("timestamp", 1))
+                        .append("output",
+                                new Document("rollingAverage",
+                                        new Document("$avg", "$temperature")
+                                                .append("window",
+                                                        new Document("range", List.of(-5, 0))
+                                                                .append("unit", "minute")))))
+);
+
+collection.aggregate(pipeline).forEach(System.out::println);
+----
+
+Window functions are useful for rolling averages, trend analysis, anomaly detection, and smoothing noisy sensor data.
+
+=== Downsampling Data
+
+Downsampling reduces large datasets into summarized measurements.
+
+[source,java]
+----
+List<Bson> pipeline = List.of(
+        Aggregates.match(filter),
+        Aggregates.group(
+                new Document("day",
+                        new Document("$dateTrunc",
+                                new Document("date", "$timestamp")
+                                        .append("unit", "day"))),
+                Accumulators.avg("averageTemperature", "$temperature"),
+                Accumulators.avg("averageHumidity", "$humidity"),
+                Accumulators.sum("samples", 1)
+        ),
+        Aggregates.merge("daily_weather_summary")
+);
+
+collection.aggregate(pipeline);
+----
+
+TIP: Downsampling is commonly used to retain long-term trends while reducing storage requirements.
+
+=== Query Best Practices
+
+* Always include a bounded time range.
+* Filter on the `metaField` whenever possible.
+* Sort by the `timeField`.
+* Prefer aggregation pipelines for analytics instead of processing data in Java.
+* Create secondary indexes only for frequent query patterns.
+
+=== Common Query Mistakes
+
+[cols="2,3,2"]
+|===
+|Mistake |Problem |Recommendation
+
+|Query without a time range
+|Scans many buckets
+|Always specify a start and end time
+
+|Filtering only in Java
+|Transfers unnecessary data
+|Filter in MongoDB
+
+|Running many small queries
+|Extra network overhead
+|Aggregate when possible
+
+|Ignoring the metaField
+|Less selective queries
+|Include metadata filters where appropriate
+|===
+
+NOTE: MongoDB's time series engine is optimized for time-based queries. Design your queries around the `timeField` first, then refine them using the `metaField`.
